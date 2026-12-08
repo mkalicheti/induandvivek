@@ -4,6 +4,8 @@
  * - One row is written per guest.
  * - If someone RSVPs again with the same EMAIL, their earlier rows are marked "Replaced"
  *   and the new rows become "Active". The Summary tab counts only Active rows.
+ * - Every RSVP attempt, and every problem a guest's browser reports, is written to the
+ *   "Submissions Log" tab, so nothing can go missing without a trace.
  * - Every RSVP gets a confirmation email. If Gmail's daily sending limit is reached,
  *   the email waits in the "Email Queue" tab and is sent automatically within the hour
  *   once the limit resets.
@@ -33,6 +35,9 @@ const HEADERS = ['Submitted At', 'Confirmation #', 'Status', 'Contact Name', 'Em
   .concat(['Message', 'Side', 'Hotel links']);
 const COL = { status: 3, email: 5 };
 const QUEUE_HEADERS = ['Queued At', 'Confirmation #', 'To', 'Subject', 'Body (HTML)', 'Status', 'Sent At', 'Last Error'];
+const LOG = 'Submissions Log';
+const LOG_HEADERS = ['Time', 'What happened', 'Confirmation #', 'Name', 'Email', 'Mobile', 'People', 'Guest names',
+  'Attending', 'Result', 'Details', 'Confirmation email', 'Hotel links sent', 'Device / browser', 'Site version'];
 
 // ---------- One-time setup: run this from the editor ----------
 function setup() {
@@ -68,6 +73,7 @@ function setup() {
   rows.push(['RSVPs received (families)', `=IFERROR(COUNTUNIQUE(FILTER(${r}B2:B,${r}C2:C="Active")),0)`, '', '', '']);
   rows.push(['Guests listed', `=COUNTIF(${r}C:C,"Active")`, '', '', '']);
   rows.push(['Confirmation emails waiting', `=COUNTIF('${QUEUE}'!F:F,"Pending")`, '', '', '']);
+  rows.push(['RSVPs flagged for review', `=IFERROR(COUNTUNIQUE(FILTER(${r}B2:B,${r}C2:C="Needs review")),0)`, '', '', '']);
   const hc = colLetter(HEADERS.length); // Hotel links column
   rows.push(['RSVPs that want hotel links', `=IFERROR(COUNTUNIQUE(FILTER(${r}B2:B,${r}C2:C="Active",${r}${hc}2:${hc}="Yes")),0)`, '', '', '']);
   const sc = colLetter(HEADERS.length - 1); // Side column
@@ -93,6 +99,12 @@ function setup() {
     .forEach(t => ScriptApp.deleteTrigger(t));
   ScriptApp.newTrigger('sendQueuedEmails').timeBased().everyHours(1).create();
 
+  const log = ss.getSheetByName(LOG) || ss.insertSheet(LOG);
+  log.getRange(1, 1, 1, LOG_HEADERS.length).setValues([LOG_HEADERS]).setFontWeight('bold').setBackground('#F8EEDF');
+  log.setFrozenRows(1);
+  log.getRange('F:F').setNumberFormat('@');
+  [160, 230, 110, 170, 220, 130, 70, 260, 80, 230, 320, 160, 110, 220, 90].forEach((w, i) => log.setColumnWidth(i + 1, w));
+
   const blank = ss.getSheetByName('Sheet1');
   if (blank && blank.getLastRow() === 0 && ss.getSheets().length > 1) ss.deleteSheet(blank);
 }
@@ -103,27 +115,51 @@ function doGet() {
 }
 
 function doPost(e) {
+  let data = {};
+  try {
+    data = JSON.parse((e && e.postData && e.postData.contents) || '{}');
+  } catch (err) {
+    logEntry({ what: 'Unreadable request', result: 'Ignored', details: String(err) });
+    return json({ ok: false, error: 'Unreadable request' });
+  }
+  // Lightweight reports from the guest's browser (reached review, left without sending, send failed)
+  if (data.kind === 'event') {
+    logClientEvent(data);
+    return json({ ok: true });
+  }
+
   const lock = LockService.getScriptLock();
+  const contact = data.contact || {};
+  const base = {
+    what: 'RSVP sent',
+    id: clean(data.submissionId, 20),
+    name: clean(contact.name, 120),
+    email: clean(contact.email, 200).toLowerCase(),
+    phone: clean(contact.phone, 40, true),
+    guests: Array.isArray(data.guests) ? data.guests : [],
+    client: data.client || {}
+  };
   try {
     lock.waitLock(20000);
-    const data = JSON.parse((e && e.postData && e.postData.contents) || '{}');
-    if (data.website) return json({ ok: true }); // spam bot filled the hidden field
-
-    const contact = data.contact || {};
-    const name = clean(contact.name, 120);
-    const email = clean(contact.email, 200).toLowerCase();
-    const phone = clean(contact.phone, 40, true);
-    const guests = Array.isArray(data.guests) ? data.guests.slice(0, MAX_GUESTS) : [];
-    if (!name || !isEmail(email) || !guests.length) return json({ ok: false, error: 'Missing name, email or guests.' });
+    const name = base.name, email = base.email, phone = base.phone;
+    const guests = base.guests.slice(0, MAX_GUESTS);
+    if (!name || !isEmail(email) || !guests.length) {
+      const missing = [!name && 'name', !isEmail(email) && 'valid email', !guests.length && 'guests'].filter(Boolean).join(', ');
+      logEntry(Object.assign({}, base, { result: 'NOT SAVED: rejected', details: 'Missing ' + missing }));
+      return json({ ok: false, error: 'Missing ' + missing });
+    }
+    // The hidden anti-spam box was filled. Real guests' autofill can do this too, so keep the RSVP
+    // (marked "Needs review", not counted, no email sent) instead of throwing it away.
+    const flagged = !!data.website;
 
     const ss = SpreadsheetApp.getActiveSpreadsheet();
     const sh = ss.getSheetByName(RESPONSES);
-    if (!sh) return json({ ok: false, error: 'Run setup() first.' });
+    if (!sh) throw new Error('The Responses tab is missing. Run setup() first.');
 
     // Mark this person's earlier answers as replaced
     const last = sh.getLastRow();
     let replaced = false;
-    if (last > 1) {
+    if (last > 1 && !flagged) {
       const emails = sh.getRange(2, COL.email, last - 1, 1).getValues();
       const statusRange = sh.getRange(2, COL.status, last - 1, 1);
       const statuses = statusRange.getValues();
@@ -134,7 +170,7 @@ function doPost(e) {
     }
 
     const now = new Date();
-    const id = clean(data.submissionId, 20) || ('IV-' + Utilities.getUuid().slice(0, 6).toUpperCase());
+    const id = base.id || ('IV-' + Utilities.getUuid().slice(0, 6).toUpperCase());
     const message = clean(data.message, 2000);
     const side = clean(data.side, 40);
     const wantsHotel = data.wantsHotelLinks === true;
@@ -144,36 +180,98 @@ function doPost(e) {
       rsvp: EVENTS.reduce((o, ev) => { o[ev.id] = (g.rsvp || {})[ev.id] === 'Yes' ? 'Yes' : 'No'; return o; }, {})
     }));
     const rows = cleanGuests.map(g =>
-      [now, id, 'Active', name, email, phone, g.name, g.type]
+      [now, id, flagged ? 'Needs review' : 'Active', name, email, phone, g.name, g.type]
         .concat(EVENTS.map(ev => g.rsvp[ev.id]))
         .concat([message, side, wantsHotel ? 'Yes' : 'No']));
     sh.getRange(last + 1, 1, rows.length, HEADERS.length).setValues(rows);
 
+    if (flagged) {
+      logEntry(Object.assign({}, base, { id, guests: cleanGuests, result: 'SAVED for review (possible spam)',
+        details: 'The hidden anti-spam box was filled in. Rows are in Responses with Status "Needs review" and are not counted. ' +
+          'No email was sent. If this is a real guest, change their Status to Active.' }));
+      return json({ ok: true, id: id, guests: rows.length, hotels: [] });
+    }
+
     const attending = cleanGuests.some(g => EVENTS.some(ev => g.rsvp[ev.id] === 'Yes'));
     const hotels = attending && wantsHotel ? hotelLinks() : [];
     const r = { id, name, email, phone, guests: cleanGuests, message, side, replaced, hotels };
-    sendOrQueue(id, email, 'Your RSVP for Indu & Vivek’s wedding (' + id + ')', guestEmailHtml(r));
+    const emailStatus = sendOrQueue(id, email, 'Your RSVP for Indu & Vivek’s wedding (' + id + ')', guestEmailHtml(r));
     if (NOTIFY_EMAIL) sendOrQueue(id, NOTIFY_EMAIL, `${replaced ? 'Updated' : 'New'} RSVP: ${name} (${cleanGuests.length}) ${id}`, ownerEmailHtml(r));
-
     if (hotels.length) markHotelLinksSent(email);
+
+    logEntry(Object.assign({}, base, { id, guests: cleanGuests, result: 'SAVED',
+      details: replaced ? 'Replaced this email’s earlier RSVP' : '', emailStatus, hotelLinks: hotels.length ? 'Yes' : 'No' }));
     return json({ ok: true, id: id, replaced: replaced, guests: rows.length, hotels: hotels });
   } catch (err) {
+    logEntry(Object.assign({}, base, { result: 'NOT SAVED: error', details: String(err && err.stack || err) }));
     return json({ ok: false, error: String(err) });
   } finally {
-    try { lock.releaseLock(); } catch (e) { /* not held */ }
+    try { lock.releaseLock(); } catch (e2) { /* not held */ }
+  }
+}
+
+// ---------- Submissions log ----------
+const CLIENT_EVENTS = {
+  review_reached: { what: 'Reached the review screen', result: 'Not sent yet' },
+  left_without_sending: { what: 'Left the review screen without sending', result: 'NOT SENT',
+    details: 'The guest filled in the form but has not pressed Send my RSVP (yet).' },
+  send_failed: { what: 'Sending failed in the guest’s browser', result: 'NOT SAVED', details: '' },
+  page_error: { what: 'Error on the website', result: 'Error', details: '' }
+};
+
+function logClientEvent(data) {
+  const type = CLIENT_EVENTS[data.event] ? data.event : 'page_error';
+  const c = data.contact || {};
+  logEntry({
+    what: CLIENT_EVENTS[type].what,
+    id: clean(data.submissionId, 20),
+    name: clean(c.name, 120),
+    email: clean(c.email, 200).toLowerCase(),
+    phone: clean(c.phone, 40, true),
+    guests: Array.isArray(data.guests) ? data.guests : [],
+    result: CLIENT_EVENTS[type].result,
+    details: clean(data.details, 1000) || CLIENT_EVENTS[type].details || '',
+    client: data.client || {}
+  });
+}
+
+/** Adds one line to the Submissions Log. Never throws: logging must not break an RSVP. */
+function logEntry(o) {
+  try {
+    const ss = SpreadsheetApp.getActiveSpreadsheet();
+    let sh = ss.getSheetByName(LOG);
+    if (!sh) {
+      sh = ss.insertSheet(LOG);
+      sh.getRange(1, 1, 1, LOG_HEADERS.length).setValues([LOG_HEADERS]).setFontWeight('bold');
+      sh.setFrozenRows(1);
+    }
+    const guests = (o.guests || []).slice(0, MAX_GUESTS);
+    const names = guests.map(g => clean(g && g.name, 120)).filter(Boolean).join(', ');
+    const attending = guests.filter(g => g && g.rsvp && Object.keys(g.rsvp).some(k => /^(yes)$/i.test(String(g.rsvp[k])))).length;
+    const client = o.client || {};
+    sh.appendRow([
+      new Date(), o.what || '', o.id || '', o.name || '', o.email || '', o.phone || '',
+      guests.length || '', names, guests.length ? attending : '', o.result || '', clean(o.details, 1500),
+      o.emailStatus || '', o.hotelLinks || '', clean(client.ua, 200), clean(client.v, 20)
+    ]);
+  } catch (err) {
+    console.error('Could not write to the Submissions Log: ' + err);
   }
 }
 
 // ---------- Emails ----------
+/** Sends an email now, or queues it if Gmail's daily limit is reached. Returns what happened. */
 function sendOrQueue(id, to, subject, html) {
+  let reason = 'daily email limit reached';
   try {
-    if (MailApp.getRemainingDailyQuota() > 0) { send(to, subject, html); return true; }
+    if (MailApp.getRemainingDailyQuota() > 0) { send(to, subject, html); return 'Sent'; }
   } catch (e) {
+    reason = String(e);
     console.warn('Email failed, queueing: ' + e);
   }
   const q = SpreadsheetApp.getActiveSpreadsheet().getSheetByName(QUEUE);
-  if (q) q.appendRow([new Date(), id, to, subject, html, 'Pending', '', '']);
-  return false;
+  if (q) q.appendRow([new Date(), id, to, subject, html, 'Pending', '', reason]);
+  return 'Queued: ' + reason;
 }
 
 function send(to, subject, html) {

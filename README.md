@@ -37,6 +37,24 @@ How the sheet works:
 - Tip: send the RSVP link from the same Gmail address, so guests recognise the sender and the
   confirmation is less likely to land in Spam.
 
+## 1a. Submissions Log (audit trail)
+
+`setup()` creates a **Submissions Log** tab. One line is added for every RSVP attempt and every
+problem a guest's browser reports, so an RSVP can never go missing without a trace:
+
+| What happened | Meaning |
+|---|---|
+| RSVP sent / SAVED | Saved to Responses. "Confirmation email" says Sent or Queued. |
+| RSVP sent / SAVED for review (possible spam) | The hidden anti-spam box was filled (a bot, or rarely a guest's autofill). Saved with Status "Needs review", not counted, no email. Change Status to Active if it is a real guest. |
+| RSVP sent / NOT SAVED | Rejected (missing details) or an error; Details says why. |
+| Reached the review screen | The guest got to the last step. |
+| Left the review screen without sending | The guest filled the form in but has not pressed Send my RSVP. Follow up with them. |
+| Sending failed in the guest's browser | Their phone could not reach the Sheet, it timed out, or the Sheet refused; Details says which. |
+| Error on the website | A script error in the guest's browser. |
+
+Note: Apps Script's own Executions page does not reliably list these anonymous web-app requests,
+so use this tab instead.
+
 ## 1b. Hotel booking links (private)
 
 The hotel cards on the website show rates, room types, breakfast, parking and book-by dates,
