@@ -527,3 +527,5 @@ body.has-picker { padding-bottom: 120px; }
 .event .facts { flex: 1 1 auto; align-content: start; }
 .facts dd .fact-note { display: block; font-size: .92em; color: var(--muted); margin-top: 2px; }
 .event-links { margin-top: 14px; }
+/* Keep the Time rows the same height in both cards so the Venue rows line up */
+.event .facts > div:nth-child(2) { min-height: 4.9em; align-content: center; }
