@@ -53,10 +53,14 @@
   ];
 
   // Common misspellings of email domains -> correct domain
+  var SITE_VERSION = '2026-12-08';
+
   var DOMAIN_FIXES = {
     'gmial.com': 'gmail.com', 'gmai.com': 'gmail.com', 'gmal.com': 'gmail.com', 'gamil.com': 'gmail.com',
     'gnail.com': 'gmail.com', 'gmail.co': 'gmail.com', 'gmail.con': 'gmail.com', 'gmail.cm': 'gmail.com',
     'gmail.in': 'gmail.com', 'gmaill.com': 'gmail.com', 'gmail.om': 'gmail.com',
+    'hmail.com': 'gmail.com', 'gmsil.com': 'gmail.com', 'gmali.com': 'gmail.com', 'gmil.com': 'gmail.com', 'gmeil.com': 'gmail.com', 'gmail.comm': 'gmail.com', 'fmail.com': 'gmail.com',
+    'yhoo.com': 'yahoo.com', 'yahoo.cmo': 'yahoo.com', 'yahho.com': 'yahoo.com',
     'yaho.com': 'yahoo.com', 'yahoo.con': 'yahoo.com', 'yahooo.com': 'yahoo.com', 'yahoo.co': 'yahoo.com',
     'yahoo.co.i': 'yahoo.co.in', 'yaho.co.in': 'yahoo.co.in',
     'hotmial.com': 'hotmail.com', 'hotmal.com': 'hotmail.com', 'hotmail.con': 'hotmail.com',
@@ -420,7 +424,7 @@
       '<div class="phone-row"><select id="rsvp-phone-code" data-field="phoneCode" aria-label="Country code">' +
       COUNTRIES.map(function (c) { return '<option value="' + c[0] + '"' + (state.phoneCode === c[0] ? ' selected' : '') + '>' + esc(c[1]) + '</option>'; }).join('') +
       '</select><input type="tel" id="rsvp-phone" data-field="phone" autocomplete="tel-national" inputmode="tel" value="' + esc(state.phone) + '"' + invalid('phone') + describedBy('phone', 'hint-phone') + '></div>' + fieldErr('phone') + '</div>' +
-      '<div class="hp" aria-hidden="true"><label for="rsvp-website">Website</label><input type="text" id="rsvp-website" data-field="website" tabindex="-1" autocomplete="off" value="' + esc(state.website) + '"></div>' +
+      '<div class="hp" aria-hidden="true"><label for="rsvp-hpz">Leave this box empty</label><input type="text" id="rsvp-hpz" data-field="website" tabindex="-1" autocomplete="off" data-lpignore="true" data-1p-ignore="true" value="' + esc(state.website) + '"></div>' +
       nav('Next →', true);
   }
 
@@ -522,7 +526,7 @@
 
   function step5() {
     return '<h3 class="step-title">Please check your RSVP</h3>' +
-      '<p class="step-intro">If everything looks right, press <strong>Send my RSVP</strong>.</p>' +
+      '<p class="not-sent"><strong>Your RSVP is not sent yet.</strong> Please check your answers, then press <strong>Send my RSVP</strong> at the bottom.</p>' +
       (formError ? '<div class="form-error" role="alert">' + esc(formError) + '</div>' : '') +
       reviewTable() +
       '<p style="margin-bottom:16px"><button type="button" class="edit-link" data-goto="2">Change who is coming</button> &nbsp;·&nbsp; <button type="button" class="edit-link" data-goto="3">Change answers</button></p>' +
@@ -590,6 +594,7 @@
   function goTo(step) {
     errors = {}; formError = '';
     state.step = step;
+    if (step === REVIEW_STEP && !reviewReported) { reviewReported = true; report('review_reached'); }
     render();
     scrollToCard();
     var h = app.querySelector('.step-title, #done-h');
@@ -688,7 +693,45 @@
   });
 
   /* ---------- Submit ---------- */
+  /* ---------- Reports to the Submissions Log in your Google Sheet ---------- */
+  function clientInfo() {
+    var tz = '';
+    try { tz = Intl.DateTimeFormat().resolvedOptions().timeZone || ''; } catch (e) { /* ignore */ }
+    return { v: SITE_VERSION, ua: String(navigator.userAgent || '').slice(0, 200) + (tz ? ' | ' + tz : '') };
+  }
+  function report(event, details) {
+    if (!CONFIG.scriptUrl) return;
+    try {
+      var body = JSON.stringify({
+        kind: 'event', event: event, details: String(details || '').slice(0, 900), submissionId: lastId,
+        contact: { name: state.name.trim(), email: state.email.trim(), phone: fullPhone() },
+        guests: state.people.map(function (p) {
+          var rsvp = {};
+          EVENTS.forEach(function (ev) { rsvp[ev.id] = state.rsvp[p.id] && state.rsvp[p.id][ev.id] === 'yes' ? 'Yes' : 'No'; });
+          return { name: (p.id === 'me' ? state.name : p.name).trim(), rsvp: rsvp };
+        }),
+        client: clientInfo()
+      });
+      var sent = false;
+      if (navigator.sendBeacon) sent = navigator.sendBeacon(CONFIG.scriptUrl, new Blob([body], { type: 'text/plain;charset=utf-8' }));
+      if (!sent) fetch(CONFIG.scriptUrl, { method: 'POST', mode: 'no-cors', keepalive: true, headers: { 'Content-Type': 'text/plain;charset=utf-8' }, body: body }).catch(function () {});
+    } catch (e) { /* reporting must never break the form */ }
+  }
+  var reviewReported = false, leftReported = false, submitting = false;
+  function onLeave() {
+    if (state.step === REVIEW_STEP && !submitting && !leftReported) { leftReported = true; report('left_without_sending'); }
+  }
+  document.addEventListener('visibilitychange', function () {
+    if (document.visibilityState === 'hidden') onLeave(); else leftReported = false;
+  });
+  window.addEventListener('pagehide', onLeave);
+  window.addEventListener('error', function (ev) {
+    report('page_error', (ev && ev.message ? ev.message : 'Unknown error') + (ev && ev.filename ? ' @ ' + String(ev.filename).split('/').pop() + ':' + ev.lineno : ''));
+  });
+
   function submit() {
+    if (submitting) return;
+    submitting = true;
     var btn = app.querySelector('[data-action="next"]');
     if (btn) { btn.disabled = true; btn.textContent = 'Sending…'; }
     var alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
@@ -706,15 +749,19 @@
       message: state.message.trim(),
       side: sideLabel(state.side),
       wantsHotelLinks: wantsHotel(),
-      website: state.website
+      website: state.website,
+      client: clientInfo()
     };
 
     function finish(result) {
+      submitting = false;
       lastResult = result;
       store(DRAFT_KEY, null);
       goTo(DONE_STEP);
     }
-    function fail() {
+    function fail(reason) {
+      submitting = false;
+      report('send_failed', reason || 'Unknown reason');
       formError = 'Your RSVP was not sent. Please check your internet connection and press “Send my RSVP” again. If it still doesn’t work, please call or message Indu or Vivek.';
       render();
       var fe = app.querySelector('.form-error');
@@ -723,15 +770,24 @@
 
     if (!CONFIG.scriptUrl) { setTimeout(function () { finish('preview'); }, 600); return; }
 
+    // Give up after 45 seconds so the guest is never left looking at "Sending..."
+    var ctrl = window.AbortController ? new AbortController() : null;
+    var timer = setTimeout(function () { if (ctrl) ctrl.abort(); }, 45000);
     fetch(CONFIG.scriptUrl, {
       method: 'POST',
       headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-      body: JSON.stringify(payload)
+      body: JSON.stringify(payload),
+      signal: ctrl ? ctrl.signal : undefined
     }).then(function (r) { return r.json(); })
       .then(function (j) {
-        if (j && j.ok) { lastHotelLinks = Array.isArray(j.hotels) ? j.hotels : []; finish('sent'); } else fail();
+        clearTimeout(timer);
+        if (j && j.ok) { lastHotelLinks = Array.isArray(j.hotels) ? j.hotels : []; finish('sent'); }
+        else fail('The Sheet answered but did not save: ' + (j && j.error ? j.error : 'no details'));
       })
-      .catch(fail);
+      .catch(function (err) {
+        clearTimeout(timer);
+        fail(err && err.name === 'AbortError' ? 'Timed out after 45 seconds' : 'Could not reach the Sheet: ' + (err && err.message ? err.message : err));
+      });
   }
 
   /* ---------- Start ---------- */

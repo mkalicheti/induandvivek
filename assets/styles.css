@@ -517,3 +517,7 @@ body.has-picker { padding-bottom: 120px; }
   .hcard { flex: none; }
 }
 .hcard h4 { min-height: 2.4em; display: grid; place-items: center; }
+
+/* Review screen: make it obvious the RSVP has not been sent yet */
+.not-sent { background: color-mix(in srgb, var(--gold) 16%, var(--paper)); border: 2px solid var(--gold); border-radius: 12px;
+  padding: 12px 16px; margin-bottom: 18px; text-align: center; }
