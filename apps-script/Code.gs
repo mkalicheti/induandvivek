@@ -23,7 +23,7 @@ const MAX_GUESTS = 15;
 
 const EVENTS = [
   { id: 'welcome_dinner', header: 'Welcome Dinner', when: 'Wednesday, February 24, 2027 · 6:00 PM onwards', where: 'Cherryland Community Center, 278 Hampton Rd, Hayward, CA 94541' },
-  { id: 'wedding', header: 'Wedding', when: 'Thursday, February 25, 2027 · Muhurtham 11:03 AM', where: 'Casa Bella Event Center, Sunol, California' }
+  { id: 'wedding', header: 'Wedding', when: 'Thursday, February 25, 2027 · Muhurtham 11:03 AM', where: 'Casa Bella Event Center, 11984 Main St, Sunol, CA 94586' }
 ];
 
 const RESPONSES = 'Responses';
